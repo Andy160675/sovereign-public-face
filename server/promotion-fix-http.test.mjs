@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createHandler } from '../api/promotion-fix.js';
 import * as promotionApi from '../api/promotion-fix.js';
 import { createHmac } from 'node:crypto';
 
-async function hosted(env, service, run) {
-  const server=createServer(createHandler({env,service}));
+// offerClosed:false exercises the retained order code; the deployed default is closed.
+async function hosted(env, service, run, options={offerClosed:false}) {
+  const server=createServer(createHandler({env,service,...options}));
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const base=`http://127.0.0.1:${server.address().port}`;
   try { await run((body,headers={},method='POST')=>fetch(base,{method,headers:{'content-type':'application/json',...headers},...(method==='POST'?{body:typeof body==='string'?body:JSON.stringify(body)}:{})})); }
@@ -40,6 +42,28 @@ test('production refuses the preview origin even when VERCEL_URL is supplied',as
   await hosted({...env,VERCEL_ENV:'production'},{async prepare(){throw Error('must not run');}},async request=>{
     assert.equal((await request({action:'prepare'},{origin:'https://preview-123.vercel.app'})).status,403);
   });
+});
+test('the closed offer refuses new orders, checkout and rehearsal before any service call',async()=>{
+  let calls=0; const refuse=async()=>{calls++;return {};};
+  for(const VERCEL_ENV of ['production','preview']) {
+    await hosted({...env,VERCEL_ENV,PROMOTION_CHECKOUT_STATE:'ENABLED'},{prepare:refuse,checkout:refuse,simulate:refuse},async request=>{
+      for(const action of ['prepare','checkout','simulate']) {
+        const response=await request({action},{'x-promotion-rehearsal-key':'private-fixture'});
+        assert.equal(response.status,410);assert.equal((await response.json()).error.code,'OFFER_CLOSED');
+      }
+    },{});
+  }
+  assert.equal(calls,0);
+});
+test('an existing paid order can still be retrieved after the offer closed',async()=>{
+  await hosted({...env,VERCEL_ENV:'production'},{async result(){return {status:'PAID'};}},async request=>{
+    const response=await request({action:'result'});assert.equal(response.status,200);assert.deepEqual(await response.json(),{status:'PAID'});
+  },{});
+});
+test('the page no longer offers the service',()=>{
+  const page=readFileSync(new URL('../client/public/promotion-fix.html',import.meta.url),'utf8');
+  assert.match(page,/Promotion Fix has closed/);
+  assert.doesNotMatch(page,/£|<form|<script|\/api\/promotion-fix|checkout/i);
 });
 test('unexpected provider failure is sanitized at the native HTTP boundary',async()=>{
   await hosted(env,{async result(){throw Error('private-provider-value');}},async request=>{
