@@ -20,7 +20,12 @@ async function jsonBody(req) {
   catch { throw fault(400,'INVALID_JSON','Send one JSON request.'); }
 }
 
-export function createHandler({service,env=process.env}={}) {
+// Andy closed this offer on 25 December 2026 (codex-sovereign D31). New orders,
+// checkout and rehearsals are refused before any model, database or Stripe call.
+// `result` still works so an existing paid order can be retrieved.
+const CLOSED_ACTIONS = new Set(['prepare','checkout','simulate']);
+
+export function createHandler({service,env=process.env,offerClosed=true}={}) {
   let liveService=service;
   return async function handler(req,res) {
     res.setHeader('Cache-Control','no-store, private');
@@ -36,6 +41,7 @@ export function createHandler({service,env=process.env}={}) {
       const value=await jsonBody(req);
       const action=value.action;
       if (!['prepare','checkout','result','simulate'].includes(action)) throw fault(400,'INVALID_ACTION','Unknown action.');
+      if (offerClosed && CLOSED_ACTIONS.has(action)) throw fault(410,'OFFER_CLOSED','Promotion Fix has closed. No new orders are taken and no charge was created.');
       if (!liveService) liveService=createPromotionService({store:createNeonStore(env),model:createAnthropicModel(env),stripe:createStripeClient(env),env});
       // Vercel overwrites this platform header. Raw addresses are never stored or logged.
       const forwarded=env.VERCEL ? req.headers['x-vercel-forwarded-for'] : null;
